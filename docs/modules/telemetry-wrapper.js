@@ -3,6 +3,9 @@
 
 export function wrapWithTelemetry(moduleInstance, moduleName, telemetrySystem) {
     if (!telemetrySystem) return moduleInstance;
+    if (typeof telemetrySystem.registerModule === 'function') {
+        telemetrySystem.registerModule(moduleName);
+    }
     
     // Create a proxy to intercept method calls
     return new Proxy(moduleInstance, {
@@ -13,18 +16,32 @@ export function wrapWithTelemetry(moduleInstance, moduleName, telemetrySystem) {
             if (typeof original === 'function' && prop !== 'constructor') {
                 return function(...args) {
                     const caller = getCallerModule();
-                    const result = original.apply(target, args);
-                    
-                    // Log the call
-                    telemetrySystem.logCall(
-                        caller || 'Game',
-                        moduleName,
-                        prop,
-                        args.length > 0 ? args : null,
-                        result
-                    );
-                    
-                    return result;
+                    if (typeof telemetrySystem.registerModule === 'function' && caller) {
+                        telemetrySystem.registerModule(caller);
+                    }
+
+                    try {
+                        const result = original.apply(target, args);
+
+                        // Log the call
+                        telemetrySystem.logCall(
+                            caller || 'Game',
+                            moduleName,
+                            prop,
+                            args.length > 0 ? args : null,
+                            result,
+                            { severity: 'debug' }
+                        );
+
+                        return result;
+                    } catch (error) {
+                        telemetrySystem.logError(moduleName, error, {
+                            method: String(prop),
+                            caller: caller || 'Game',
+                            args: args.length > 0 ? args : null
+                        });
+                        throw error;
+                    }
                 };
             }
             

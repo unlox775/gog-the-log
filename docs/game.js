@@ -14,6 +14,7 @@ const dataStore = wrapWithTelemetry(dataStoreRaw, 'BookwormyGuy', telemetry);
 
 // Build/version marker so we can prove which client code is running (helps debug cache issues)
 console.log('[Tyrian] game.js loaded (build=2025-12-18-weapon-switch-debug-3)');
+try { window.__tyrianBuild = '2025-12-18-weapon-switch-debug-3'; } catch (_err) {}
 
 class Game {
     constructor() {
@@ -22,6 +23,13 @@ class Game {
 
         // Expose for debugging in the browser console (read-only convention)
         try { window.__tyrianGame = this; } catch (e) {}
+        telemetry.registerModule('Game');
+        telemetry.registerModule('Player');
+        telemetry.registerModule('Enemy');
+        telemetry.registerModule('Bullet');
+        telemetry.registerModule('PowerUp');
+        telemetry.registerModule('Particle');
+        telemetry.registerModule('DebugPanel');
         
         // Bookwormy Guy cache - this module's own memory
         // Each module maintains its own cache of Bookwormy Guy responses
@@ -62,6 +70,11 @@ class Game {
         this.enemySpawnRate = 2000; // Will be updated from level config
         this.scrollSpeed = 50;
         this.backgroundOffset = 0;
+        this.telemetryTick = {
+            frameCount: 0,
+            collisionChecks: 0,
+            collisionsHit: 0
+        };
         
         // Audio system
         this.audioEnabled = true;
@@ -111,6 +124,9 @@ class Game {
     }
     
     init() {
+        telemetry.logEvent('init_start', 'Game', {
+            sessionId: telemetry.getCurrentSessionId ? telemetry.getCurrentSessionId() : null
+        }, { severity: 'info' });
         this.setupEventListeners();
         this.createStarField();
         this.createAudioContext();
@@ -121,6 +137,7 @@ class Game {
         
         // Log game initialization
         telemetry.logEvent('game_initialized', 'Game');
+        telemetry.logStateChange('Game', 'gameState', null, this.gameState, 'init');
         
         this.gameLoop();
     }
@@ -287,6 +304,7 @@ class Game {
     }
     
     startGame() {
+        const prevState = this.gameState;
         this.gameState = 'playing';
         this.score = 0;
         this.level = 1;
@@ -298,17 +316,28 @@ class Game {
         // Otherwise the new Player instance will lose access to BookwormyGuy and weapons will stay at defaults.
         this.player = new Player(this.width / 2, this.height - 100, this.dataStore);
         this.enemySpawnTimer = 0;
+        this.telemetryTick.frameCount = 0;
+        this.telemetryTick.collisionChecks = 0;
+        this.telemetryTick.collisionsHit = 0;
         
         document.getElementById('startScreen').classList.add('hidden');
         document.getElementById('gameOverScreen').classList.add('hidden');
         this.updateUI();
+        telemetry.logStateChange('Game', 'gameState', prevState, this.gameState, 'startGame');
+        telemetry.logEvent('start_game', 'Game', {
+            score: this.score,
+            level: this.level,
+            playerHealth: this.player ? this.player.health : null
+        });
     }
     
     restartGame() {
+        telemetry.logEvent('restart_game', 'Game', { fromState: this.gameState });
         this.startGame();
     }
     
     togglePause() {
+        const oldState = this.gameState;
         if (this.gameState === 'playing') {
             this.gameState = 'paused';
             document.getElementById('pauseScreen').classList.remove('hidden');
@@ -316,12 +345,22 @@ class Game {
             this.gameState = 'playing';
             document.getElementById('pauseScreen').classList.add('hidden');
         }
+        if (oldState !== this.gameState) {
+            telemetry.logStateChange('Game', 'gameState', oldState, this.gameState, 'togglePause');
+            telemetry.logEvent('pause_toggled', 'Game', { oldState, newState: this.gameState }, { severity: 'info' });
+        }
     }
     
     gameOver() {
+        const oldState = this.gameState;
         this.gameState = 'gameOver';
         document.getElementById('finalScore').textContent = this.score;
         document.getElementById('gameOverScreen').classList.remove('hidden');
+        telemetry.logStateChange('Game', 'gameState', oldState, this.gameState, 'gameOver');
+        telemetry.logEvent('game_over', 'Game', {
+            score: this.score,
+            level: this.level
+        }, { severity: 'warn' });
     }
     
     toggleAudio() {
@@ -334,12 +373,14 @@ class Game {
             muteButton.textContent = '🔇';
             muteButton.classList.add('muted');
         }
+        telemetry.logStateChange('Game', 'audioEnabled', !this.audioEnabled, this.audioEnabled, 'toggleAudio');
     }
     
     update(deltaTime) {
         if (this.gameState !== 'playing') return;
         // Don't update if paused by debug panel
         if (this.isPaused) return;
+        this.telemetryTick.frameCount += 1;
         
         // Update background
         this.backgroundOffset += this.scrollSpeed * deltaTime / 1000;
@@ -414,6 +455,23 @@ class Game {
         if (this.player.health <= 0) {
             this.gameOver();
         }
+
+        if (this.telemetryTick.frameCount % 30 === 0) {
+            telemetry.logMetric('Game', 'frame_snapshot', this.telemetryTick.frameCount, {
+                deltaTime,
+                counts: {
+                    enemies: this.enemies.length,
+                    bullets: this.bullets.length,
+                    powerUps: this.powerUps.length,
+                    particles: this.particles.length
+                },
+                enemySpawnRate: this.enemySpawnRate,
+                collisionChecks: this.telemetryTick.collisionChecks,
+                collisionsHit: this.telemetryTick.collisionsHit
+            }, { severity: 'debug' });
+            this.telemetryTick.collisionChecks = 0;
+            this.telemetryTick.collisionsHit = 0;
+        }
     }
     
     spawnEnemy() {
@@ -431,6 +489,11 @@ class Game {
         const type = enemyTypes[Math.floor(Math.random() * enemyTypes.length)];
         const x = Math.random() * (this.width - 60) + 30;
         this.enemies.push(new Enemy(x, -50, type, this.player, this.dataStore));
+        telemetry.logEvent('enemy_spawned', 'Game', {
+            type,
+            x,
+            enemyCount: this.enemies.length
+        }, { severity: 'debug' });
     }
     
     checkCollisions() {
@@ -438,7 +501,9 @@ class Game {
         this.bullets.forEach((bullet, bulletIndex) => {
             if (bullet.owner === 'player') {
                 this.enemies.forEach((enemy, enemyIndex) => {
+                    this.telemetryTick.collisionChecks += 1;
                     if (this.isColliding(bullet, enemy)) {
+                        this.telemetryTick.collisionsHit += 1;
                         // Create explosion particles
                         this.createExplosion(enemy.x, enemy.y, '#ff4444');
                         
@@ -454,6 +519,11 @@ class Game {
                         // If enemy is destroyed
                         if (enemy.health <= 0) {
                             this.score += enemy.points;
+                            telemetry.logEvent('enemy_destroyed', 'Game', {
+                                type: enemy.type,
+                                points: enemy.points,
+                                score: this.score
+                            }, { severity: 'info' });
                             this.updateUI();
                             this.playSound('explosion');
                             
@@ -469,7 +539,9 @@ class Game {
         
         // Enemy bullets vs player
         this.bullets.forEach((bullet, bulletIndex) => {
+            this.telemetryTick.collisionChecks += 1;
             if (bullet.owner === 'enemy' && this.isColliding(bullet, this.player)) {
+                this.telemetryTick.collisionsHit += 1;
                 this.player.takeDamage(bullet.damage);
                 this.bullets.splice(bulletIndex, 1);
                 this.createExplosion(this.player.x, this.player.y, '#44ff44');
@@ -481,7 +553,9 @@ class Game {
         this.bullets.forEach((bullet, bulletIndex) => {
             if (bullet.owner === 'enemy') {
                 this.enemies.forEach((enemy, enemyIndex) => {
+                    this.telemetryTick.collisionChecks += 1;
                     if (this.isColliding(bullet, enemy)) {
+                        this.telemetryTick.collisionsHit += 1;
                         // Create explosion particles
                         this.createExplosion(enemy.x, enemy.y, '#ff8844');
                         
@@ -497,6 +571,11 @@ class Game {
                         // If enemy is destroyed
                         if (enemy.health <= 0) {
                             this.score += enemy.points;
+                            telemetry.logEvent('enemy_destroyed_by_friendly_fire', 'Game', {
+                                type: enemy.type,
+                                points: enemy.points,
+                                score: this.score
+                            }, { severity: 'info' });
                             this.updateUI();
                             this.playSound('explosion');
                             
@@ -512,7 +591,9 @@ class Game {
         
         // Enemies vs player
         this.enemies.forEach(enemy => {
+            this.telemetryTick.collisionChecks += 1;
             if (this.isColliding(enemy, this.player)) {
+                this.telemetryTick.collisionsHit += 1;
                 this.player.takeDamage(20);
                 enemy.takeDamage(50);
                 this.createExplosion(enemy.x, enemy.y, '#ffff44');
@@ -577,7 +658,13 @@ class Game {
         
         // Power-ups vs player
         this.powerUps.forEach((powerUp, index) => {
+            this.telemetryTick.collisionChecks += 1;
             if (this.isColliding(powerUp, this.player)) {
+                this.telemetryTick.collisionsHit += 1;
+                telemetry.logEvent('powerup_collected', 'Game', {
+                    type: powerUp.type,
+                    tier: powerUp.tier
+                }, { severity: 'info' });
                 powerUp.apply(this.player);
                 this.powerUps.splice(index, 1);
                 this.playSound('powerup');
@@ -650,6 +737,11 @@ class Game {
         
         const healthPercent = (this.player.health / this.player.maxHealth) * 100;
         document.getElementById('healthFill').style.width = healthPercent + '%';
+        telemetry.logMetric('Game', 'hud_update', this.score, {
+            level: this.level,
+            weaponType: this.player.weaponType,
+            healthPercent
+        }, { severity: 'debug' });
     }
     
     gameLoop(currentTime = 0) {
@@ -715,6 +807,11 @@ class Player {
             fireRate: 1,
             damage: 1
         };
+        telemetry.logEvent('player_created', 'Player', {
+            x: this.x,
+            y: this.y,
+            health: this.health
+        }, { severity: 'info' });
     }
     
     updateWeaponStats() {
@@ -911,6 +1008,12 @@ class Player {
             }
             game.playSound('shoot');
             this.lastShot = now;
+            telemetry.logEvent('player_shot', 'Player', {
+                weaponType,
+                damage: this.weaponDamage,
+                projectiles,
+                bulletsInScene: game.bullets.length
+            }, { severity: 'debug' });
         }
     }
     
@@ -941,23 +1044,32 @@ class Player {
             }
             this.specialWeaponCooldown = this.specialWeaponMaxCooldown;
             game.playSound('shoot');
+            telemetry.logEvent('special_weapon_used', 'Player', {
+                missiles: 5,
+                cooldownMs: this.specialWeaponMaxCooldown
+            }, { severity: 'info' });
         }
     }
     
     takeDamage(damage) {
+        const before = this.health;
         this.health -= damage;
         if (this.health < 0) this.health = 0;
+        telemetry.logStateChange('Player', 'health', before, this.health, 'takeDamage');
     }
     
     upgradeWeapon() {
         if (this.weaponLevel < 5) {
+            const before = this.weaponLevel;
             this.weaponLevel++;
             // Update weapon stats from Bookwormy Guy after upgrade
             this.updateWeaponStats();
+            telemetry.logStateChange('Player', 'weaponLevel', before, this.weaponLevel, 'upgradeWeapon');
         }
     }
     
     upgradeShip(upgradeType) {
+        const before = this.upgrades[upgradeType];
         switch (upgradeType) {
             case 'speed':
                 this.upgrades.speed = Math.min(2.5, this.upgrades.speed + 0.3);
@@ -974,10 +1086,16 @@ class Player {
                 this.upgrades.damage = Math.min(2.5, this.upgrades.damage + 0.3);
                 break;
         }
+        const after = this.upgrades[upgradeType];
+        if (before !== after) {
+            telemetry.logStateChange('Player', `upgrade.${upgradeType}`, before, after, 'upgradeShip', { severity: 'info' });
+        }
     }
     
     heal(amount) {
+        const before = this.health;
         this.health = Math.min(this.maxHealth, this.health + amount);
+        telemetry.logStateChange('Player', 'health', before, this.health, 'heal');
     }
     
     render(ctx) {
@@ -1216,6 +1334,13 @@ class Enemy {
                 }
             }
         }
+        telemetry.logEvent('enemy_created', 'Enemy', {
+            type: this.type,
+            x: this.x,
+            y: this.y,
+            health: this.health,
+            tier: this.tier
+        }, { severity: 'debug' });
     }
     
     update(deltaTime) {
@@ -1433,8 +1558,10 @@ class Enemy {
     }
     
     takeDamage(damage) {
+        const before = this.health;
         this.health -= damage;
         if (this.health < 0) this.health = 0;
+        telemetry.logStateChange('Enemy', 'health', before, this.health, `takeDamage:${this.type}`, { severity: 'debug' });
     }
     
     render(ctx) {
@@ -1994,6 +2121,12 @@ class Bullet {
         } else {
             this.setupEnemyBullet();
         }
+        telemetry.logEvent('bullet_created', 'Bullet', {
+            owner: this.owner,
+            type: this.type,
+            x: this.x,
+            y: this.y
+        }, { severity: 'debug' });
     }
     
     setupPlayerBullet() {
@@ -2233,6 +2366,11 @@ class PowerUp {
     
     apply(player) {
         const multiplier = this.tier === 'basic' ? 1 : this.tier === 'enhanced' ? 1.5 : 2;
+        telemetry.logEvent('powerup_apply_start', 'PowerUp', {
+            type: this.type,
+            tier: this.tier,
+            multiplier
+        }, { severity: 'debug' });
         
         switch (this.type) {
             case 'weapon':
@@ -2267,6 +2405,12 @@ class PowerUp {
                 player.upgradeShip('damage');
                 break;
         }
+        telemetry.logEvent('powerup_apply_complete', 'PowerUp', {
+            type: this.type,
+            tier: this.tier,
+            playerHealth: player.health,
+            weaponLevel: player.weaponLevel
+        }, { severity: 'debug' });
     }
     
     render(ctx) {
