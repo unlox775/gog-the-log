@@ -1,325 +1,336 @@
-# AI-to-Human Visibility Layer
+# AI-to-Human Visibility Layer (v3 Module Plan)
 
-This document defines a practical observability framework for this repository so humans (and AI assistants) can inspect what the app is doing without changing gameplay behavior.
+This document defines the observability and debugging framework for the planned v3 module architecture in `planning/04_v3.0_modular_architecture.md`.
 
-## Scope and intent
-
-- Current runtime target: `docs/index.html` + `docs/game.js` + active modules in `docs/modules/`.
-- Objective: create a consistent "factory floor tour" of game behavior by exposing module-level instrumentation, object visibility, and session-scoped logs.
-- Constraint: visibility tooling must be optional and gated to avoid unnecessary performance overhead in normal play.
+The core objective is simple: a human (and AI assistant) should be able to "tour the factory floor" of the system, see what each module is doing, and trace how domain objects move through module contracts.
 
 ---
 
-## Visibility principles
+## 1. Visibility goals
 
-1. **Module-boundary logging over ad hoc console logs.** Instrument at contracts (`Game`, `Player`, `Enemy`, `BookwormyGuy`, telemetry services) rather than scattered statements.
-2. **Opt-in verbosity.** Default telemetry remains lightweight; deeper probes are enabled by feature flags per module/flow.
-3. **No required UI mutation for debugging.** Turning on instrumentation should primarily change captured data and debug panel availability, not core game visuals.
-4. **Session-first diagnostics.** Logs are grouped by session/run so replay and comparison are straightforward.
-5. **Human-shareable output.** Debug data should be easy to export/copy in compact JSON, with redaction and truncation rules.
-
----
-
-## Visibility control model
-
-## 1) Global gates
-
-- `developerMode` (master switch)
-  - Enables debug affordances (bug icon, advanced log controls, object inspectors).
-- `instrumentationEnabled` (master logging gate)
-  - Enables structured event/call emission.
-
-## 2) Per-module gates
-
-Each major part should have a boolean gate:
-
-- `log.Game`
-- `log.Player`
-- `log.Enemy`
-- `log.Bullet`
-- `log.PowerUp`
-- `log.BookwormyGuy`
-- `log.DebugPanel`
-- `log.TelemetrySystem`
-
-Optional per-channel gates:
-
-- `log.calls`
-- `log.events`
-- `log.errors`
-- `log.performance`
-- `log.stateTransitions`
-
-## 3) Verbosity levels
-
-- `minimal`: start/end + errors only.
-- `standard`: key state transitions + payload summaries.
-- `detailed`: includes selected per-entity events and timings.
+1. **Trace full user-critical flows** across module boundaries.
+2. **Expose important runtime objects** in human-readable and raw JSON forms.
+3. **Capture session and run history** (not only current in-memory logs).
+4. **Allow selective module instrumentation** so debugging is high-signal, low-noise.
+5. **Preserve normal UX** when developer visibility mode is off.
 
 ---
 
-## Session and run model
+## 2. Visibility control model
 
-## Session object (page lifecycle)
+## 2.1 Global flags
 
-Create/track a session metadata envelope:
+- `developerMode`: master UI/debug feature gate.
+- `visibilityEnabled`: master telemetry/inspection gate.
+- `logLevel`: `error | warn | info | debug`.
+
+## 2.2 Per-module instrumentation toggles
+
+Each module has an explicit on/off switch:
+
+- `module.Yawgmoth.enabled`
+- `module.CharacterTrafficker.enabled`
+- `module.EnemyController.enabled`
+- `module.ReadmeGuy.enabled`
+- `module.LeonardoDaVinci.enabled`
+- `module.BookwormyGuy.enabled`
+- `module.TelemetrySystem.enabled`
+
+Optional channel toggles:
+
+- `channel.events`
+- `channel.methods`
+- `channel.queries`
+- `channel.stateChanges`
+- `channel.performance`
+- `channel.errors`
+
+## 2.3 Expected behavior
+
+- With `visibilityEnabled = false`, observability overhead is minimal.
+- With module toggles enabled, only selected module events are expanded.
+- No mandatory gameplay UI changes are introduced by logging itself.
+
+---
+
+## 3. Session and run architecture
+
+## 3.1 Session model
+
+A **Session** starts on app load and ends on page unload/reload.
+
+Session metadata:
 
 - `sessionId`
-- `startedAt`
+- `startedAt`, `endedAt`
 - `buildVersion`
-- `userAgent`
-- `flagsSnapshot` (all visibility gates)
+- `clientInfo` (UA/device class)
+- `flagsSnapshot`
 
-## Run object (per game attempt)
+## 3.2 Run model
 
-Every START GAME creates a run envelope:
+A **Run** starts on `game:start` and ends on `game:over`, `game:victory`, or `game:restart`.
+
+Run metadata:
 
 - `runId`
 - `sessionId`
-- `startedAt`
-- `endedAt`
-- `endReason` (`gameOver`, `manualRestart`, `navigation`)
-- `scoreFinal`
+- `stage`, `level` at start/end
+- `scoreStart`, `scoreEnd`
+- `endReason`
+- `durationMs`
 
-All events include `sessionId` and, when playing, `runId`.
-
----
-
-## Telemetry tour map (what to log by module)
-
-The tables below define high-value events and expected event volume so noisy points can be controlled.
-
-### Front-end surface: Game shell + lifecycle
-
-#### `Game` (orchestrator in `docs/game.js`)
-
-- **Events**
-  - `game_initialized`
-  - `game_state_changed` (`start` -> `playing` -> `paused` -> `gameOver`)
-  - `run_started`, `run_ended`
-  - `ui_updated` (sampled; not every frame)
-  - `audio_toggled`
-- **Performance metrics**
-  - frame time percentile snapshots (sample every N frames)
-  - update/render elapsed
-- **Typical frequency**
-  - state events: low
-  - frame metrics: high if unthrottled -> must sample
-
-#### Overlay components (`startScreen`, `pauseScreen`, `gameOverScreen`, HUD)
-
-- **Events**
-  - `overlay_shown`, `overlay_hidden`
-  - `hud_value_changed` (score/health/weapon/level; emit on value change only)
-- **Typical frequency**
-  - low/moderate
-
-### Input + interaction
-
-#### Input handling (`Game.setupEventListeners`)
-
-- **Events**
-  - `input_keydown` (filtered to control keys)
-  - `input_keyup` (filtered, optional)
-  - `action_triggered` (`start`, `pause_toggle`, `weapon_switch`, `shoot`, `special`)
-- **Typical frequency**
-  - potentially high; restrict to mapped controls and edge-triggered events
-
-### Domain module tour
-
-#### `Player`
-
-- **Events**
-  - `player_spawned`
-  - `player_moved` (sampled or threshold-based, not every frame)
-  - `weapon_switch`
-  - `weapon_stats_loaded`
-  - `player_damaged`, `player_healed`
-  - `player_upgrade_applied`
-- **Payload guidance**
-  - include weapon key/level and summarized stats; avoid full redundant structures
-
-#### `Enemy`
-
-- **Events**
-  - `enemy_spawned`
-  - `enemy_attack_fired`
-  - `enemy_damaged`
-  - `enemy_destroyed`
-- **Payload guidance**
-  - include `enemyId`, `type`, `tier`, `healthBefore/After`, `pointsAwarded`
-- **Typical frequency**
-  - high in active runs -> consider aggregation summaries every X seconds
-
-#### `Bullet`
-
-- **Events**
-  - default: no per-frame logging
-  - optional detailed mode: `bullet_spawned`, `bullet_hit`, `bullet_expired`
-- **Typical frequency**
-  - very high; detailed mode only
-
-#### `PowerUp`
-
-- **Events**
-  - `powerup_spawned`, `powerup_collected`, `powerup_applied`
-- **Payload guidance**
-  - include type, tier, and effect summary
-
-### Data and service modules
-
-#### `BookwormyGuy`
-
-- **Events/calls**
-  - method-level call logs via wrapper (already present)
-  - optional `cache_hit/cache_miss` for proxied cache layer
-- **Payload guidance**
-  - method name + lightweight args summary
-  - avoid dumping entire static datasets
-
-#### `TelemetrySystem`
-
-- **Events**
-  - `telemetry_enabled_changed`
-  - `telemetry_exported`
-  - `telemetry_cleared`
-
-#### `DebugPanel`
-
-- **Events**
-  - `debug_panel_opened/closed`
-  - `debug_pause_toggled`
-  - `screenshot_captured`
-  - `logs_export_requested`
+All log entries include `sessionId`; gameplay entries include `runId`.
 
 ---
 
-## Persisted-object visibility strategy
+## 4. Telemetry event map by module
 
-For this game, "important objects" are runtime entities and selected configuration records.
+This section specifies what should be logged so humans can understand module behavior quickly.
 
-## Object families to expose
+## 4.1 Yawgmoth
 
-1. **Run state objects**
-   - player snapshot
-   - active enemies (summary rows)
-   - active bullets (summary only by default)
-   - active power-ups
-2. **Config objects**
-   - selected weapon definitions from `BookwormyGuy`
-   - selected enemy definitions from `BookwormyGuy`
-3. **Diagnostics objects**
-   - recent errors
-   - event counters by module/type
+Log:
 
-## Viewer format
+- game loop lifecycle: `loop:start`, `loop:pause`, `loop:resume`, `loop:stop`
+- state transitions: `state:transition`
+- event bus emissions and dispatch counts
+- collision cycle summaries
+- module registration/init status
 
-- **List view first** (compact cards/rows with key fields)
-- **Expandable detail per item** (structured field table)
-- **Raw JSON button** per item
-  - exact object dump (with redaction/truncation guard)
-  - copy-to-clipboard support
+Practical payloads:
 
-## Suggested fields by object type
+- previous/new state
+- frame number and delta
+- event name, source, targets
+- collision counts by type
 
-- Player: health, maxHealth, weapon, weaponLevel, upgrades, cooldowns.
-- Enemy: id/type/tier, health, position, aggression, lastShot.
-- PowerUp: type, tier, position, age.
-- Weapon config: name, fireRate, damage, projectiles, level.
+Frequency guidance:
+
+- state transitions: low
+- event bus: medium/high (filterable)
+- frame metrics: sampled (not every frame at full detail)
+
+## 4.2 Character Trafficker
+
+Log:
+
+- player initialization
+- movement summaries
+- damage/heal events
+- level-up/stat-boost events
+- weapon changes/upgrades
+- collect attempts
+
+Practical payloads:
+
+- health before/after
+- position snapshots (sampled)
+- stat multipliers changed
+- weapon type/level
+
+Frequency guidance:
+
+- movement should be sampled or threshold-based to avoid noise.
+
+## 4.3 Enemy Controller
+
+Log:
+
+- spawn timer checkpoints and spawn decisions
+- enemy spawned/damaged/death/split
+- attack emissions
+- drop decisions and drop spawns
+
+Practical payloads:
+
+- enemy id/type/tier
+- spawn source config key
+- health before/after
+- attack pattern id
+- drop type/probability/result
+
+Frequency guidance:
+
+- high during active combat; include aggregation summaries.
+
+## 4.4 Readme Guy
+
+Log:
+
+- screen shown/hidden
+- start/pause/resume/restart/victory/game-over actions
+- tutorial steps shown
+- initialization sequence checkpoints
+
+Practical payloads:
+
+- screen names
+- trigger source (button/hotkey/event)
+- initialization step name and status
+
+## 4.5 Leonardo Da Vinci
+
+Log:
+
+- frame render start/end (sampled)
+- render queue size changes
+- object register/update/unregister
+- UI draw requests
+- effect draw requests
+
+Practical payloads:
+
+- frame timing buckets
+- object counts by type
+- dropped/skipped draw markers
+
+Frequency guidance:
+
+- per-frame logs sampled; queue/object deltas are higher value than raw draw calls.
+
+## 4.6 Bookwormy Guy
+
+Log:
+
+- query calls (`getEnemyType`, `getLevelConfig`, etc.)
+- cache hits/misses if cache layer exists
+- runtime update calls (`updateLevelConfig`, `updateEnemyType`)
+
+Practical payloads:
+
+- method name
+- key query identifiers (stage-level, enemy type, weapon type/level)
+- query result summary (not full giant object by default)
+
+## 4.7 Telemetry System
+
+Log:
+
+- telemetry enabled/disabled changes
+- module toggle changes
+- export requests
+- storage save/load operations
+- retention/rotation events
+
+Practical payloads:
+
+- old/new setting values
+- export format and record count
+- storage timings and errors
 
 ---
 
-## Log viewer requirements
+## 5. Object visibility strategy ("show me what is flowing")
 
-## Core capabilities
+Important object families that must be inspectable:
 
-- Session selector (current + previous sessions)
-- Run selector within session
-- Time-ordered event stream
-- Filters:
-  - by module
-  - by event type
-  - by severity
-  - by runId
-- Quick hide/show toggles for noisy modules
-- Search by event name or payload key/value
+1. **Player domain object** (Character Trafficker)
+2. **Enemy domain objects** (Enemy Controller)
+3. **Projectile/drop summaries** (Enemy Controller + collision manager context)
+4. **Current level/stage config slices** (Bookwormy Guy)
+5. **Run/session metadata** (Yawgmoth + Telemetry)
 
-## Export and copy flows
+## 5.1 Viewer layout strategy
 
-- **Quick copy (compact)** for AI chat pasting:
-  - condensed JSON lines
-  - payload truncation and count summaries
-- **Full export (JSON file)** for deep analysis:
-  - includes metadata + all selected events
+- **Summary list first**: compact rows/cards for fast scanning.
+- **Expandable details**: richer fields without overwhelming small screens.
+- **Raw JSON action** per object:
+  - "View JSON"
+  - "Copy JSON"
+  - include truncation marker if reduced.
 
-## Retention
+## 5.2 Mobile-friendly requirement
 
-- Keep multiple sessions, not just current memory buffer.
-- Proposed storage tiers:
-  - in-memory rolling buffer (fast UI)
-  - persisted store for prior sessions (`IndexedDB` preferred)
+Because this is intended for mobile/PWA usage, object inspection UI should:
+
+- default to collapsed cards,
+- defer large payload rendering until expanded,
+- support copy/export actions without requiring desktop devtools.
 
 ---
 
-## Payload and redaction rules
+## 6. Log viewer requirements
 
-- Truncate long strings and oversized arrays.
-- Replace non-serializable values with markers.
-- Add `truncated: true` metadata when reducing payload.
-- Provide optional redaction hook for sensitive fields:
-  - keys matching `token`, `secret`, `key`, `auth` (configurable).
+The in-app telemetry viewer must support:
 
----
-
-## Performance guardrails
-
-- Never log per-frame entity positions in default mode.
-- Sample high-frequency metrics (e.g., every 30-60 frames).
-- Cap visible log DOM entries (already done in debug panel; keep).
-- Batch UI updates for high-volume event bursts where possible.
-- Make screenshot cadence configurable and disable by default in production mode.
+1. **Session selector** (current + historical)
+2. **Run selector** (within selected session)
+3. **Module filters** (hide/show per module)
+4. **Type filters** (event/method/query/state/error/performance)
+5. **Search** (event name, module, key payload text)
+6. **Time-range slicing**
+7. **Export options**:
+   - compact (AI-chat friendly)
+   - full JSON
 
 ---
 
-## AI-assisted debugging workflow
+## 7. Storage and retention policy
 
-1. Human enables `developerMode` and module flags relevant to the failing flow.
-2. Human reproduces the issue in one run.
-3. Human opens debug panel and exports compact logs (or full JSON when needed).
-4. AI reads logs with known module/flow vocabulary from `flows-and-parts.md`.
-5. AI proposes fixes tied to concrete module events and contracts.
+## 7.1 Minimum retention
 
-Future extension:
+- Persist telemetry in IndexedDB (as defined in module plan).
+- Keep multiple prior sessions, not just the latest one.
 
-- Add secure remote retrieval endpoint/token flow for AI pull-based diagnostics.
-- Keep local export path as baseline even when remote flow exists.
+## 7.2 Suggested default policy
 
----
+- Keep last 20 sessions.
+- Keep last 10 runs per session.
+- Keep bounded log count per run (rotating cap).
 
-## Current implementation coverage vs target
+## 7.3 Export policy
 
-Implemented now:
-
-- Telemetry event/call/error logging foundation.
-- Proxy-wrapped data store calls.
-- Debug panel with live logs, screenshots, export, clear.
-- Basic localStorage persistence for panel open/closed state.
-
-Not yet implemented (recommended):
-
-- Per-module/per-event visibility flags.
-- Session/run persistence across page reloads.
-- Object inspector for runtime entities/config records.
-- Filter controls in UI (module/type/run).
-- IndexedDB-backed log history.
+- Export must preserve ordering and include metadata envelope:
+  - session info
+  - run info
+  - active flags
+  - selected filters
 
 ---
 
-## Acceptance criteria (for future implementation)
+## 8. Payload shaping and redaction
 
-- A user can enable/disable instrumentation globally and by module.
-- Logs can be filtered interactively without code edits.
-- At least the last N sessions are reviewable after reload.
-- A user can inspect core runtime objects in summary + raw JSON forms.
-- Exported logs are compact enough for AI chat, with optional full-fidelity export.
-- Default play mode shows negligible regression in frame pacing.
+To keep logs useful and shareable:
+
+- truncate very large strings/arrays,
+- summarize large objects by key fields,
+- mark truncation explicitly (`truncated: true`),
+- redact configured sensitive fields (`token`, `secret`, `auth`, `key` patterns).
+
+This supports copy/paste into AI contexts without token blowups.
+
+---
+
+## 9. Performance guardrails
+
+1. Do not emit full per-frame full-object dumps by default.
+2. Sample high-frequency channels.
+3. Batch UI updates in telemetry viewer where possible.
+4. Keep viewer rendering bounded (virtualized or capped list length).
+5. Let module toggles disable noisy streams quickly.
+
+---
+
+## 10. Human + AI debugging workflow
+
+1. Human reproduces issue and enables relevant module toggles.
+2. Run is captured with session/run IDs.
+3. Human filters to involved modules (for example: Yawgmoth + Enemy Controller + Character Trafficker).
+4. Human exports compact or full logs.
+5. AI maps logs to module contracts in `flows-and-parts.md`.
+6. AI proposes targeted fixes and can request specific additional toggles if needed.
+
+---
+
+## 11. Acceptance criteria
+
+This visibility layer is considered complete when:
+
+- module-level instrumentation can be toggled without code edits,
+- sessions and runs are persisted and reviewable,
+- object inspector supports summary + raw JSON,
+- module/type filters reduce noise effectively,
+- export artifacts are practical for human-to-AI debugging,
+- gameplay performance remains acceptable when visibility is off.
+

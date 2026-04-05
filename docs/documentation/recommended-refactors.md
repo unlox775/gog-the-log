@@ -1,220 +1,169 @@
-# Recommended Refactors
+# Recommended Refactors (to realize v3 planned flows + visibility)
 
-This document proposes refactors needed to make the goals in `flows-and-parts.md` and `ai-to-human-visibility.md` fully real in the codebase.
+This document lists concrete refactors to implement the architecture and observability goals defined in:
 
-## Refactor intent
-
-- Preserve existing gameplay behavior.
-- Improve architecture clarity (front-end surfaces vs domain modules vs cross-cutting harnesses).
-- Add disciplined observability with strong on/off controls and shareable diagnostics.
+- `docs/documentation/flows-and-parts.md`
+- `docs/documentation/ai-to-human-visibility.md`
+- source plan: `planning/04_v3.0_modular_architecture.md`
 
 ---
 
-## Priority 1: Establish explicit module boundaries without changing behavior
+## Refactor group A: Enforce the planned module boundaries
 
-### Why
+### A1. Move orchestration into Yawgmoth as the single runtime coordinator
+- Implement/complete:
+  - `modules/yawgmoth/event-bus.js`
+  - `modules/yawgmoth/game-loop.js`
+  - `modules/yawgmoth/state-manager.js`
+  - `modules/yawgmoth/input-handler.js`
+  - `modules/yawgmoth/collision-manager.js`
+  - `modules/yawgmoth/audio-manager.js`
+  - `modules/yawgmoth/telemetry.js`
+- Ensure module update order is deterministic and documented.
+- Prohibit hidden state transitions outside Yawgmoth.
 
-Current runtime logic is centralized in `docs/game.js` with multiple domain responsibilities in one file. That works functionally but makes API contracts and observability ownership harder to enforce.
+### A2. Keep domain ownership strict
+- Character Trafficker owns player mutation.
+- Enemy Controller owns enemy mutation/spawn/drop mutation.
+- Readme Guy owns screen lifecycle mutation.
+- Leonardo Da Vinci owns render output only (no domain mutation).
+- Bookwormy Guy owns config/data definitions.
 
-### Refactor
-
-1. Extract runtime classes from `docs/game.js` into modules while preserving contracts:
-   - `modules/runtime/game-orchestrator.js` (currently `Game`)
-   - `modules/domain/player.js`
-   - `modules/domain/enemy.js`
-   - `modules/domain/bullet.js`
-   - `modules/domain/power-up.js`
-   - `modules/domain/particle.js`
-2. Keep `docs/game.js` as thin bootstrap/composition entry.
-3. Introduce an explicit dependency container object passed at construction time:
-   - `{ dataStore, telemetry, featureFlags, clock }`
-
-### Outcome
-
-- Clear ownership of contracts per module.
-- Easier to instrument modules independently.
-- Reduced coupling between rendering/input/game-state concerns.
-
----
-
-## Priority 2: Introduce a formal feature flag system for visibility
-
-### Why
-
-Visibility needs explicit per-module control to avoid noise and performance drift.
-
-### Refactor
-
-1. Add `modules/observability/feature-flags.js` with defaults:
-   - `developerMode`
-   - `instrumentationEnabled`
-   - per-module gates (`log.Game`, `log.Player`, etc.)
-   - verbosity (`minimal|standard|detailed`)
-2. Add a lightweight getter API:
-   - `isEnabled(flagName)`
-   - `setFlag(flagName, value)`
-   - `getSnapshot()`
-3. Wire `TelemetrySystem` and `DebugPanel` to this API.
-
-### Outcome
-
-- Unified switchboard for AI/human debugging.
-- Controlled overhead and predictable logging behavior.
+### A3. Eliminate direct cross-domain calls
+- Replace direct module-to-module method calls with event bus messages routed by Yawgmoth.
+- Add lint/test guardrails for forbidden imports (e.g., Enemy Controller importing Character Trafficker internals).
 
 ---
 
-## Priority 3: Session/run-aware telemetry persistence
+## Refactor group B: Finalize interface contracts and event taxonomy
 
-### Why
+### B1. Freeze module public APIs
+- For each module, create a contract file or README snippet with:
+  - method names
+  - input/output payload shape
+  - emitted/consumed events
+- Keep these aligned with `planning/04_v3.0_modular_architecture.md`.
 
-Current logs are memory-only and reset on reload; this blocks longitudinal debugging and cross-run comparison.
+### B2. Standardize event naming and payload envelopes
+- Use a unified schema:
+  - `eventName`
+  - `sourceModule`
+  - `targetModule(s)` (optional)
+  - `sessionId`, `runId`
+  - `timestamp`, `frameNumber`
+  - `data`
+- Document canonical event names (e.g., `game:start`, `player:damaged`, `enemy:spawned`, `render:request`, `level:complete`).
 
-### Refactor
-
-1. Extend `TelemetrySystem` log schema:
-   - `sessionId`, `runId`, `eventId`, `severity`, optional `durationMs`.
-2. Add `modules/observability/telemetry-storage-indexeddb.js`.
-3. Persist:
-   - Session metadata
-   - Run metadata
-   - Log entries (chunked/batched)
-4. Add retention policy:
-   - max sessions kept
-   - max entries per session
-
-### Outcome
-
-- Historical log access after reload.
-- Better AI handoff with exact session/run context.
-
----
-
-## Priority 4: Object inspector for important runtime/domain objects
-
-### Why
-
-Debugging needs direct visibility into key objects ("what is flowing in the pipes"), not only event lines.
-
-### Refactor
-
-1. Add `modules/observability/object-inspector.js` with providers:
-   - `getPlayerSnapshot()`
-   - `getEnemySnapshots(limit/filter)`
-   - `getPowerUpSnapshots()`
-   - `getBookwormyConfigSlice(type, key)`
-2. Add inspector tab to `DebugPanel`:
-   - compact list cards
-   - expandable details
-   - raw JSON + copy action
-3. Add payload normalizer:
-   - max depth
-   - max string length
-   - redaction hook for sensitive keys
-
-### Outcome
-
-- Fast human understanding of runtime state.
-- Better evidence for AI debugging and root-cause analysis.
+### B3. Add runtime validators for event payloads
+- In debug/developer mode, validate required payload fields per event.
+- Emit telemetry errors for malformed events.
 
 ---
 
-## Priority 5: Improve log viewer filtering and usability
+## Refactor group C: Complete telemetry as a first-class subsystem
 
-### Why
+### C1. Implement persistent telemetry storage
+- Add/complete:
+  - `modules/telemetry-system/storage.js` using IndexedDB.
+- Persist:
+  - sessions
+  - runs
+  - log entries
+  - metrics snapshots
 
-Current panel streams logs but lacks first-class module/type/run filtering controls.
+### C2. Add module-level instrumentation controls
+- Implement:
+  - global on/off
+  - per-module toggles
+  - per-channel toggles
+  - log level controls
+- Route all toggles through Telemetry System config APIs.
 
-### Refactor
+### C3. Expand telemetry channels to match architecture plan
+- Event logging
+- Method call logging
+- Data query logging (Bookwormy Guy)
+- State change logging
+- Performance logging (frame timing, call duration)
+- Error logging
 
-1. Add filter state in debug panel:
-   - module toggles
-   - type toggles (`call`, `event`, `error`)
-   - run selector
-   - text search
-2. Use `TelemetrySystem.getFilteredLogs(...)` with extended filter shape.
-3. Add compact copy/export modes:
-   - compact text for chat contexts
-   - full JSON for archive
-
-### Outcome
-
-- Less noise during active debugging.
-- Faster narrowing to relevant interactions.
-
----
-
-## Priority 6: Add integration tests for declared critical flows
-
-### Why
-
-The critical-path document should be executable as regression protection.
-
-### Refactor
-
-1. Add browser integration tests (Playwright recommended) for:
-   - Critical flow: start -> play -> gameOver -> restart
-   - Secondary A: weapon switch and stat effect appears
-   - Secondary B: open debug panel and export logs
-2. Add deterministic test mode hooks:
-   - seeded RNG
-   - optional fixed enemy spawn script for reproducibility
-
-### Outcome
-
-- Automated proof that primary value path still works after refactors.
-- Confidence in telemetry/debug harness behavior.
+### C4. Implement interaction graph generation
+- Build module-to-module edge counts over selected session/run.
+- Surface graph data in telemetry viewer.
 
 ---
 
-## Priority 7: Separate environmental harnesses from business modules
+## Refactor group D: Build the AI-to-human visibility UI surface
 
-### Why
+### D1. Add module/timeline filter controls to viewer
+- Module checkboxes
+- Type checkboxes
+- Time-range filter
+- Search box
+- Session + run selectors
 
-Cross-cutting systems should be explicit shared infrastructure, not hidden inside orchestrator code.
+### D2. Add object inspector panels
+- Player object panel (Character Trafficker snapshot)
+- Enemy list panel (Enemy Controller snapshots)
+- Config slice panel (Bookwormy Guy selected records)
+- Run/session metadata panel (Yawgmoth + telemetry)
 
-### Refactor
+Each panel should support:
+- compact summary view
+- expanded details
+- raw JSON view + copy action
 
-1. Move infrastructure concerns into dedicated modules:
-   - `modules/platform/input-harness.js`
-   - `modules/platform/audio-harness.js`
-   - `modules/platform/frame-clock.js`
-   - `modules/platform/storage-harness.js`
-2. Inject these into `Game`/orchestrator via constructor dependencies.
-
-### Outcome
-
-- Cleaner mental model of what is "plumbing" vs "domain."
-- Easier future migration to alternate front-end frameworks.
-
----
-
-## Priority 8: Runtime architecture alignment with planned modules
-
-### Why
-
-Named modules (`Yawgmoth`, `CharacterTrafficker`, etc.) exist as placeholders; either activate them or retire them to avoid ambiguity.
-
-### Refactor options
-
-1. **Adopt planned naming fully**:
-   - Implement the placeholder modules and route runtime through them.
-2. **Retire placeholder naming**:
-   - Consolidate around current naming and remove unused stubs.
-
-### Outcome
-
-- Eliminates split-brain documentation and reduces onboarding confusion.
+### D3. Add compact + full export paths
+- Compact export for AI chats (summarized/truncated payloads)
+- Full export for deep debugging (complete selected logs + metadata)
 
 ---
 
-## Suggested implementation sequence
+## Refactor group E: Strengthen flow safety with automated tests
 
-1. Priority 2 (feature flags)
-2. Priority 3 (session/run telemetry persistence)
-3. Priority 5 (viewer filtering)
-4. Priority 4 (object inspector)
-5. Priority 1 + 7 (code boundary extraction and harness separation)
-6. Priority 6 (integration tests)
-7. Priority 8 (module naming alignment)
+### E1. Critical-path integration tests
+- Start flow: startup screen -> `game:start` -> playing state
+- Combat loop: spawn/update/render/collision cycle
+- Progression: level complete -> transition
 
-This sequence delivers observability value early while minimizing gameplay regression risk.
+### E2. Secondary-path integration tests
+- Pause/resume path integrity
+- Death/game-over/restart path integrity
+- Telemetry viewer export and filter behavior
+
+### E3. Contract tests per module
+- Validate module API behavior with mocked dependencies
+- Validate emitted events and payload shapes
+- Validate no forbidden direct module coupling
+
+---
+
+## Refactor group F: Performance and safety hardening
+
+### F1. Observability overhead limits
+- Sample high-frequency logs.
+- Cap viewer list rendering.
+- Batch writes to IndexedDB.
+
+### F2. Data shaping and redaction
+- Truncate oversized payload fields.
+- Redact sensitive keys by configurable pattern.
+- Mark truncated records explicitly.
+
+### F3. Failure resilience
+- Telemetry subsystem failures must never crash gameplay loop.
+- Viewer/UI failures should degrade gracefully.
+
+---
+
+## Recommended execution sequence
+
+1. **A + B**: solidify module boundaries and contracts first.
+2. **C1 + C2**: make telemetry persistent and controllable.
+3. **C3 + C4 + D1**: add full signal channels and useful filtering.
+4. **D2 + D3**: add object visibility and export ergonomics.
+5. **E**: lock behavior with contract + integration tests.
+6. **F**: optimize and harden for production and mobile usage.
+
+This sequence keeps architectural correctness first, then builds visibility depth, then validates and hardens.
+
